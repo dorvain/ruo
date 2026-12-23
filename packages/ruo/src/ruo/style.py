@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -17,6 +17,8 @@ __all__ = [
     "Theme",
     "defineStyles",
     "mergeStyles",
+    "normalizeStyle",
+    "resolveStyle",
 ]
 
 
@@ -112,6 +114,40 @@ class Style:
     letterSpacing: float | None = None
 
 
+_LENGTH_FIELDS = frozenset(
+    {
+        "top",
+        "right",
+        "bottom",
+        "left",
+        "width",
+        "height",
+        "minWidth",
+        "maxWidth",
+        "minHeight",
+        "maxHeight",
+        "margin",
+        "marginTop",
+        "marginRight",
+        "marginBottom",
+        "marginLeft",
+        "padding",
+        "paddingTop",
+        "paddingRight",
+        "paddingBottom",
+        "paddingLeft",
+        "gap",
+        "rowGap",
+        "columnGap",
+        "flexBasis",
+        "borderRadius",
+        "borderWidth",
+    }
+)
+_COLOR_FIELDS = frozenset({"backgroundColor", "color", "borderColor"})
+_STYLE_FIELDS = frozenset(item.name for item in dataclasses.fields(Style))
+
+
 def mergeStyles(*styles: Style) -> Style:
     """Merge styles left to right; unset properties do not override."""
     values: dict[str, Any] = {}
@@ -120,6 +156,49 @@ def mergeStyles(*styles: Style) -> Style:
             value = getattr(style, item.name)
             if value is not None:
                 values[item.name] = value
+    return Style(**values)
+
+
+def normalizeStyle(value: Any) -> Style:
+    """Coerce a ``style`` prop (Style, mapping, sequence or None) into a Style."""
+    if value is None:
+        return Style()
+    if isinstance(value, Style):
+        return value
+    if isinstance(value, Mapping):
+        unknown = set(value) - _STYLE_FIELDS
+        if unknown:
+            names = ", ".join(sorted(str(name) for name in unknown))
+            raise TypeError(f"unknown style properties: {names}")
+        return Style(**value)
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        merged = Style()
+        for item in value:
+            merged = mergeStyles(merged, normalizeStyle(item))
+        return merged
+    raise TypeError(f"invalid style: {value!r}")
+
+
+def resolveStyle(style: Style, theme: Theme | None = None) -> Style:
+    """Resolve length, color and font tokens of *style* against *theme*."""
+    if theme is None:
+        theme = DEFAULT_THEME
+    values: dict[str, Any] = {}
+    for item in dataclasses.fields(style):
+        value = getattr(style, item.name)
+        if value is None:
+            continue
+        if item.name in _LENGTH_FIELDS:
+            if item.name == "borderRadius":
+                values[item.name] = theme.resolveRadius(value)
+            else:
+                values[item.name] = theme.resolveLength(value)
+        elif item.name in _COLOR_FIELDS:
+            values[item.name] = theme.resolveColor(value)
+        elif item.name == "fontFamily":
+            values[item.name] = theme.fonts.get(value, value)
+        else:
+            values[item.name] = value
     return Style(**values)
 
 
@@ -134,6 +213,15 @@ class Theme:
 
     def resolveLength(self, value: LengthInput) -> Length | None:
         """Resolve a token or CSS-like string to a length."""
+        return self._resolveLength(value, (self.spacing, self.radii))
+
+    def resolveRadius(self, value: LengthInput) -> Length | None:
+        """Resolve a border radius, preferring the radii tokens."""
+        return self._resolveLength(value, (self.radii, self.spacing))
+
+    def _resolveLength(
+        self, value: LengthInput, groups: Sequence[Mapping[str, float]]
+    ) -> Length | None:
         if value is None:
             return None
         if isinstance(value, (int, float)):
@@ -144,10 +232,9 @@ class Theme:
             return AUTO
         if value.endswith("%"):
             return Percent(float(value[:-1]))
-        if value in self.spacing:
-            return self.spacing[value]
-        if value in self.radii:
-            return self.radii[value]
+        for group in groups:
+            if value in group:
+                return group[value]
         raise KeyError(f"unknown length token: {value!r}")
 
     def resolveColor(self, value: str | None) -> str | None:

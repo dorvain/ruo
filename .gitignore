@@ -20,3 +20,6 @@ Thumbs.db
 
 # Project scratch
 tmp/
+
+# Graphify knowledge graph
+graphify-out/
