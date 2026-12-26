@@ -135,6 +135,13 @@ def test_state_snapshot_is_immutable(tmp_path: Path) -> None:
     assert router.current is not before
 
 
+def test_state_params_are_immutable(tmp_path: Path) -> None:
+    router = makeRouter(tmp_path, initial="/users/9")
+    with pytest.raises(TypeError):
+        router.current.params["id"] = "tampered"  # type: ignore[index]
+    assert router.current.params == {"id": "9"}
+
+
 def test_a_failing_listener_does_not_block_the_others(tmp_path: Path) -> None:
     router = makeRouter(tmp_path)
     calls: list[str] = []

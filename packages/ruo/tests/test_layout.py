@@ -115,6 +115,117 @@ def test_grid_percentage_tracks_work_with_fractions() -> None:
     assert second.frame == Frame(60, 0, 140, 20)
 
 
+def test_grid_auto_column_sizes_to_content_and_margins() -> None:
+    root = Box(
+        Style(width=200, display="grid", gridTemplateColumns="auto 1fr"),
+        children=[
+            Box(Style(width=50, height=20, marginLeft=10, marginRight=5)),
+            Box(Style(height=20)),
+        ],
+    )
+    run(root)
+    first, second = root.children
+    assert first.frame == Frame(10, 0, 50, 20)
+    assert second.frame == Frame(65, 0, 135, 20)
+
+
+def test_grid_template_rows_sizes_explicit_rows() -> None:
+    root = Box(
+        Style(
+            width=200,
+            height=200,
+            display="grid",
+            gridTemplateColumns="1fr 1fr",
+            gridTemplateRows="60px 1fr",
+            gap=10,
+        ),
+        children=[Box(Style(height=10)) for _ in range(4)],
+    )
+    run(root)
+    first, _, third, _ = root.children
+    assert frameOf(first).y == 0
+    assert frameOf(third).y == 70
+
+
+def test_grid_template_rows_contributes_to_auto_height() -> None:
+    root = Box(
+        Style(
+            width=200,
+            display="grid",
+            gridTemplateColumns="1fr",
+            gridTemplateRows="30px 50px",
+            gap=10,
+        ),
+        children=[Box(Style(height=10)), Box(Style(height=10))],
+    )
+    run(root)
+    first, second = root.children
+    assert frameOf(first).y == 0
+    assert frameOf(second).y == 40
+    assert frameOf(root).height == 90
+
+
+def test_grid_item_margins_fit_inside_fixed_row_tracks() -> None:
+    root = Box(
+        Style(
+            width=200,
+            height=100,
+            display="grid",
+            gridTemplateColumns="1fr",
+            gridTemplateRows="40px 30px",
+            gap=10,
+        ),
+        children=[Box(Style(margin=10)), Box(Style(margin=5))],
+    )
+    run(root)
+    first, second = root.children
+    assert frameOf(first) == Frame(10, 10, 180, 20)
+    assert frameOf(second) == Frame(5, 55, 190, 20)
+
+
+def test_grid_blank_column_template_uses_available_width() -> None:
+    root = Box(
+        Style(width=200, display="grid", gridTemplateColumns="   "),
+        children=[Box(Style(height=10))],
+    )
+    run(root)
+    assert frameOf(root.children[0]) == Frame(0, 0, 200, 10)
+
+
+def test_grid_auto_flow_column_fills_columns_top_to_bottom() -> None:
+    root = Box(
+        Style(
+            width=200,
+            height=80,
+            display="grid",
+            gridTemplateColumns="1fr 1fr",
+            gridTemplateRows="40px 40px",
+            gridAutoFlow="column",
+        ),
+        children=[Box(Style(height=10)) for _ in range(3)],
+    )
+    run(root)
+    first, second, third = root.children
+    assert frameOf(first) == Frame(0, 0, 100, 10)
+    assert frameOf(second) == Frame(0, 40, 100, 10)
+    assert frameOf(third) == Frame(100, 0, 100, 10)
+
+
+def test_grid_auto_flow_column_adds_implicit_columns() -> None:
+    root = Box(
+        Style(
+            width=400,
+            display="grid",
+            gridTemplateColumns="100px 100px",
+            gridAutoFlow="column",
+        ),
+        children=[Box(Style(height=10)) for _ in range(3)],
+    )
+    run(root)
+    assert [frameOf(child).x for child in root.children] == [0, 100, 200]
+    assert [frameOf(child).width for child in root.children] == [100, 100, 200]
+
+
 def test_absolute_and_fixed() -> None:
     root = Box(
         Style(width=200, height=100),
@@ -129,10 +240,54 @@ def test_absolute_and_fixed() -> None:
     assert fixed.frame == Frame(5, 5, 30, 20)
 
 
+def test_absolute_auto_width_aligns_to_right() -> None:
+    root = Box(
+        Style(width=200, height=100),
+        children=[Box(Style(position="absolute", right=10, height=10), text="Hi")],
+    )
+    run(root)
+    assert frameOf(root.children[0]) == Frame(170, 0, 20, 10)
+
+
+def test_absolute_auto_height_aligns_to_bottom() -> None:
+    root = Box(
+        Style(width=200, height=100),
+        children=[Box(Style(position="absolute", bottom=10, width=30), text="Hi")],
+    )
+    run(root)
+    assert frameOf(root.children[0]) == Frame(0, 70, 30, 20)
+
+
 def test_percentage_and_margin() -> None:
     root = Box(Style(width=200), children=[Box(Style(width="50%", height=10, margin=10))])
     run(root)
     assert root.children[0].frame == Frame(10, 10, 100, 10)
+
+
+def test_percentage_height_in_auto_height_parent_uses_content_height() -> None:
+    root = Box(Style(width=200), children=[Box(Style(height="50%"), text="Hello")])
+    run(root)
+    assert frameOf(root.children[0]).height == 20
+    assert frameOf(root).height == 20
+
+
+def test_percentage_height_in_auto_height_row_uses_content_height() -> None:
+    root = Box(
+        Style(width=200, flexDirection="row"),
+        children=[Box(Style(height="50%"), text="Hello")],
+    )
+    run(root)
+    assert frameOf(root.children[0]).height == 20
+    assert frameOf(root).height == 20
+
+
+def test_percentage_height_resolves_against_definite_parent() -> None:
+    root = Box(
+        Style(width=200, height=100),
+        children=[Box(Style(height="50%"), text="Hello")],
+    )
+    run(root)
+    assert frameOf(root.children[0]).height == 50
 
 
 def test_display_none_is_skipped() -> None:
@@ -517,3 +672,48 @@ def test_non_positive_aspect_ratio_is_ignored() -> None:
     run(root)
     assert frameOf(root.children[0]) == Frame(0, 0, 40, 0)
     assert frameOf(root.children[1]) == Frame(0, 0, 40, 0)
+
+
+def test_negative_explicit_dimensions_clamp_to_zero() -> None:
+    root = Box(
+        Style(width=200, height=100),
+        children=[Box(Style(width=-20, height=-5))],
+    )
+    run(root)
+    assert frameOf(root.children[0]) == Frame(0, 0, 0, 0)
+
+
+def test_negative_padding_border_and_gap_are_clamped() -> None:
+    root = Box(
+        Style(
+            width=200,
+            height=100,
+            padding=-10,
+            borderWidth=-2,
+            flexDirection="row",
+            gap=-5,
+        ),
+        children=[Box(Style(width=50, height=10)), Box(Style(width=50, height=10))],
+    )
+    run(root)
+    assert frameOf(root.children[0]) == Frame(0, 0, 50, 10)
+    assert frameOf(root.children[1]) == Frame(50, 0, 50, 10)
+
+
+def test_negative_grid_tracks_and_gaps_are_clamped() -> None:
+    root = Box(
+        Style(width=200, display="grid", gridTemplateColumns="-50px 1fr", gap=-10),
+        children=[Box(Style(height=10)), Box(Style(height=10))],
+    )
+    run(root)
+    assert frameOf(root.children[0]) == Frame(0, 0, 0, 10)
+    assert frameOf(root.children[1]) == Frame(0, 0, 200, 10)
+
+
+def test_hidden_subtree_frames_are_all_zeroed() -> None:
+    hidden_child = Box(Style(), text="hello")
+    hidden = Box(Style(display="none"), children=[hidden_child])
+    root = Box(Style(width=200, height=100), children=[hidden])
+    run(root)
+    assert frameOf(hidden) == Frame(0, 0, 0, 0)
+    assert frameOf(hidden_child) == Frame(0, 0, 0, 0)

@@ -151,10 +151,12 @@ def test_app_mounts_the_element_and_returns_root_content_on_startup() -> None:
     )
     assert app.app.formal_name == "Demo"
     assert app.app.app_id == "org.example.demo"
-    assert isinstance(app.container.widget, Box)
+    assert app.container is None
     assert app.app.startup is not None
 
     content = app.app.startup(app.app)
+    assert app.container is not None
+    assert isinstance(app.container.widget, Box)
     assert content is app.container.widget
     assert app.app.main_window.size == (390, 844)
     view = content.children[0]
@@ -163,6 +165,8 @@ def test_app_mounts_the_element_and_returns_root_content_on_startup() -> None:
     label = view.children[0]
     assert isinstance(label, Label)
     assert label.text == "Hello"
+    assert app.mount() is app.container
+    assert app.app.startup(app.app) is content
 
 
 def test_app_renders_state_changes_into_the_toga_tree() -> None:
@@ -181,7 +185,8 @@ def test_app_renders_state_changes_into_the_toga_tree() -> None:
 
     backend = TogaBackend(FakeToga())
     app = RuoApp(Counter(), backend=backend)
-    button = app.container.widget.children[0]
+    content = app.app.startup(app.app)
+    button = content.children[0]
     assert isinstance(button, Button)
     assert button.text == "Count: 0"
 
@@ -195,6 +200,29 @@ def test_run_and_exit_delegate_to_the_toga_app() -> None:
     assert app.app.loops == 1
     app.exit()
     assert app.app.exits == 1
+
+
+def test_app_passes_theme_and_styles_to_the_root() -> None:
+    from ruo.style import Style, Theme, defineStyles
+
+    theme = Theme(spacing={"huge": 64}, colors={"brand": "#00AAFF"})
+    sheet = defineStyles({"card": Style(padding="huge")})
+    backend = TogaBackend(FakeToga())
+    app = RuoApp(
+        View(className="card gap-2 bg-brand"),
+        backend=backend,
+        theme=theme,
+        styles=sheet,
+    )
+    assert app.root is None
+    content = app.app.startup(app.app)
+    assert app.root is not None
+    assert app.root.theme is theme
+    assert app.root.styles is sheet
+    view = content.children[0]
+    assert isinstance(view, Box)
+    assert view.style.values["gap"] == 8.0
+    assert view.style.values["background_color"] == "#00AAFF"
 
 
 def test_app_without_toga_raises_the_install_hint() -> None:

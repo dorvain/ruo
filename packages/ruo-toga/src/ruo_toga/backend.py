@@ -45,6 +45,12 @@ def _length(value: Any) -> int | None:
     return max(0, round(value))
 
 
+def _signedLength(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return round(value)
+
+
 def _weight(value: int | str) -> str:
     if isinstance(value, int):
         return "bold" if value >= 600 else "normal"
@@ -72,11 +78,11 @@ def _togaStyle(style: Style) -> dict[str, Any]:
     if style.flexGrow is not None:
         put("flex", max(0.0, float(style.flexGrow)))
     put("gap", _length(style.gap))
-    put("margin", _length(style.margin))
-    put("margin_top", _length(style.marginTop))
-    put("margin_right", _length(style.marginRight))
-    put("margin_bottom", _length(style.marginBottom))
-    put("margin_left", _length(style.marginLeft))
+    put("margin", _signedLength(style.margin))
+    put("margin_top", _signedLength(style.marginTop))
+    put("margin_right", _signedLength(style.marginRight))
+    put("margin_bottom", _signedLength(style.marginBottom))
+    put("margin_left", _signedLength(style.marginLeft))
     if style.display is not None:
         put("display", "none" if style.display == "none" else "pack")
     put("background_color", style.backgroundColor)
@@ -158,6 +164,7 @@ class TogaBackend:
         child.parent = parent
         if not isinstance(child, TogaText) and parent.kind != "Text" and not parent.pressable:
             parent.widget.add(child.widget)
+        self._syncChildOrder(parent)
         self._syncAncestors(parent)
 
     def removeChild(self, parent: TogaNode, child: TogaNode | TogaText) -> None:
@@ -169,6 +176,7 @@ class TogaBackend:
         if not isinstance(child, TogaText) and parent.kind != "Text" and not parent.pressable:
             with contextlib.suppress(ValueError):
                 parent.widget.remove(child.widget)
+        self._syncChildOrder(parent)
         self._syncAncestors(parent)
 
     def createText(self, text: str) -> TogaText:
@@ -244,6 +252,7 @@ class TogaBackend:
             self._configurePress(node)
         style = props.get("style")
         _applyStyle(node, style if isinstance(style, Style) else None)
+        self._syncChildOrder(node)
         self._syncAncestors(node)
 
     def _configureInput(self, node: TogaNode, props: Mapping[str, Any]) -> None:
@@ -284,6 +293,22 @@ class TogaBackend:
                 current()
 
         node.widget.on_press = handlePress
+
+    def _syncChildOrder(self, node: TogaNode) -> None:
+        if node.kind == "Text" or node.pressable:
+            return
+        desired = [child.widget for child in node.children if not isinstance(child, TogaText)]
+        style = node.props.get("style")
+        if isinstance(style, Style) and style.flexDirection in ("row-reverse", "column-reverse"):
+            desired.reverse()
+        container = node.widget
+        children = getattr(container, "children", None)
+        if children is None or list(children) == desired:
+            return
+        for child in list(children):
+            container.remove(child)
+        for child in desired:
+            container.add(child)
 
     def _syncText(self, node: TogaNode) -> None:
         if node.kind == "Text" or node.pressable:

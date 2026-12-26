@@ -127,6 +127,15 @@ def test_font_family_maps_to_pack_and_resets() -> None:
     assert widget.style.font_family == ["system"]
 
 
+def test_negative_margins_are_forwarded_to_toga() -> None:
+    _, _, root, node = mount(View(style=Style(margin=-2, marginTop=-5)))
+    widget = node.widget
+    assert tuple(widget.style.margin) == (-5, -2, -2, -2)
+
+    root.render(View(style=Style(margin=4, marginTop=1)))
+    assert tuple(widget.style.margin) == (1, 4, 4, 4)
+
+
 def test_style_tokens_resolve_through_the_root_theme() -> None:
     _, _, _, node = mount(View(style=Style(backgroundColor="accent", gap="sm")))
     assert node.widget.style.background_color == color("#7C5CFF")
@@ -250,6 +259,61 @@ def test_toggling_on_press_swaps_the_widget_and_keeps_children_order() -> None:
     )
     assert isinstance(target.widget, toga.Box)
     assert row.widget.children.index(target.widget) == 1
+
+
+def test_reverse_flex_directions_reverse_widget_child_order() -> None:
+    _, _, root, node = mount(
+        View(
+            style=Style(flexDirection="row-reverse"),
+            children=[Text(children=["A"]), View(style=Style(width=10)), Text(children=["C"])],
+        )
+    )
+    assert node.widget.style.direction == "row"
+    assert node.widget.children[0].text == "C"
+    assert node.widget.children[2].text == "A"
+
+    root.render(
+        View(
+            style=Style(flexDirection="column-reverse"),
+            children=[Text(children=["A"]), View(style=Style(width=10)), Text(children=["C"])],
+        )
+    )
+    assert node.widget.style.direction == "column"
+    assert node.widget.children[0].text == "C"
+    assert node.widget.children[2].text == "A"
+
+    root.render(
+        View(
+            style=Style(flexDirection="row"),
+            children=[Text(children=["A"]), View(style=Style(width=10)), Text(children=["C"])],
+        )
+    )
+    assert node.widget.children[0].text == "A"
+    assert node.widget.children[2].text == "C"
+
+
+def test_reverse_direction_keeps_order_when_children_change() -> None:
+    _, _, root, node = mount(
+        View(
+            style=Style(flexDirection="row-reverse"),
+            children=[Text(children=["A"])],
+        )
+    )
+    root.render(
+        View(
+            style=Style(flexDirection="row-reverse"),
+            children=[Text(children=["A"]), Text(children=["C"])],
+        )
+    )
+    assert [child.text for child in node.widget.children] == ["C", "A"]
+
+    root.render(
+        View(
+            style=Style(flexDirection="row-reverse"),
+            children=[Text(children=["A"])],
+        )
+    )
+    assert [child.text for child in node.widget.children] == ["A"]
 
 
 def test_swapping_pressable_back_to_box_restores_child_widgets() -> None:
@@ -443,8 +507,9 @@ def test_ruo_app_builds_a_toga_app_from_an_element() -> None:
     app = RuoApp(View(children=[Text(children=["Hello"])]), title="Demo")
     assert isinstance(app.app, toga.App)
     assert app.app.formal_name == "Demo"
-    assert isinstance(app.container.widget, toga.Box)
-    view = app.container.widget.children[0]
+    container = app.mount()
+    assert isinstance(container.widget, toga.Box)
+    view = container.widget.children[0]
     assert isinstance(view, toga.Box)
     label = view.children[0]
     assert isinstance(label, toga.Label)

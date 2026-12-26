@@ -6,7 +6,7 @@ platforms. Text is measured through a callback provided by the host.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from ruo.style import DEFAULT_THEME, LengthInput, Percent, Style, Theme
@@ -62,9 +62,11 @@ class _Engine:
 
     # -- helpers -----------------------------------------------------------
 
-    def _len(self, value: LengthInput, base: float) -> float | None:
+    def _len(self, value: LengthInput, base: float | None) -> float | None:
         resolved = self.theme.resolveLength(value)
         if isinstance(resolved, Percent):
+            if base is None:
+                return None
             return base * resolved.value / 100
         if isinstance(resolved, float):
             return resolved
@@ -78,7 +80,17 @@ class _Engine:
             out.append(self._len(specific if specific is not None else shorthand, base) or 0.0)
         return (out[0], out[1], out[2], out[3])
 
-    def _clamp(self, value: float, style: Style, base: float, axis: str) -> float:
+    def _padding(self, style: Style, base: float) -> tuple[float, float, float, float]:
+        top, right, bottom, left = self._edges(style, "padding", base)
+        return (max(top, 0.0), max(right, 0.0), max(bottom, 0.0), max(left, 0.0))
+
+    def _border(self, style: Style, base: float) -> float:
+        return max(self._len(style.borderWidth, base) or 0.0, 0.0)
+
+    def _gap(self, value: LengthInput, base: float) -> float:
+        return max(self._len(value, base) or 0.0, 0.0)
+
+    def _clamp(self, value: float, style: Style, base: float | None, axis: str) -> float:
         if axis == "w":
             low, high = self._len(style.minWidth, base), self._len(style.maxWidth, base)
         else:
@@ -87,7 +99,7 @@ class _Engine:
             value = max(value, low)
         if high is not None:
             value = min(value, high)
-        return value
+        return max(value, 0.0)
 
     def _bounds(self, style: Style, base: float, axis: str) -> tuple[float, float]:
         if axis == "w":
@@ -154,6 +166,11 @@ class _Engine:
             return "flex-start"
         return mode
 
+    def _hide(self, box: Box) -> None:
+        box.frame = Frame(0, 0, 0, 0)
+        for child in box.children:
+            self._hide(child)
+
     # -- main --------------------------------------------------------------
 
     def _box(
@@ -164,12 +181,12 @@ class _Engine:
         forcedW: float | None,
         forcedH: float | None,
         availW: float,
-        availH: float,
+        availH: float | None,
         stretch: bool = False,
     ) -> Size:
         style = box.style
         if style.display == "none":
-            box.frame = Frame(x, y, 0, 0)
+            self._hide(box)
             return Size(0, 0)
 
         if style.position == "relative":
@@ -186,8 +203,8 @@ class _Engine:
             elif bottom is not None:
                 y -= bottom
 
-        padT, padR, padB, padL = self._edges(style, "padding", availW)
-        border = self._len(style.borderWidth, availW) or 0.0
+        padT, padR, padB, padL = self._padding(style, availW)
+        border = self._border(style, availW)
         extraW = padL + padR + 2 * border
         extraH = padT + padB + 2 * border
 
@@ -223,7 +240,7 @@ class _Engine:
         innerY = y + padT + border
         for child in box.children:
             if child.style.display == "none":
-                child.frame = Frame(0, 0, 0, 0)
+                self._hide(child)
         if style.display == "grid":
             usedW, usedH = self._grid(box, innerX, innerY, contentW, contentH)
         else:
@@ -253,11 +270,8 @@ class _Engine:
             for child in box.children
             if child.style.display != "none" and child.style.position not in ("absolute", "fixed")
         ]
-        rowGap = self._len(style.rowGap if style.rowGap is not None else style.gap, contentW) or 0.0
-        colGap = (
-            self._len(style.columnGap if style.columnGap is not None else style.gap, contentW)
-            or 0.0
-        )
+        rowGap = self._gap(style.rowGap if style.rowGap is not None else style.gap, contentW)
+        colGap = self._gap(style.columnGap if style.columnGap is not None else style.gap, contentW)
         reverse = direction.endswith("-reverse")
         if reverse:
             items = list(reversed(items))
@@ -292,9 +306,9 @@ class _Engine:
                 width = self._intrinsicWidth(child, contentW)
             widths.append(self._clamp(width, child.style, contentW, "w"))
 
-        bases = [self._len(child.style.flexBasis, contentH or 0.0) for child in items]
+        bases = [self._len(child.style.flexBasis, contentH) for child in items]
         heights = [
-            self._box(child, 0, 0, widths[index], bases[index], contentW, contentH or 0.0).height
+            self._box(child, 0, 0, widths[index], bases[index], contentW, contentH).height
             for index, child in enumerate(items)
         ]
         total = (
@@ -341,7 +355,7 @@ class _Engine:
                 widths[index],
                 finals[index],
                 contentW,
-                contentH or 0.0,
+                contentH,
             )
             cursor += marginT + size.height + marginB + mainGap + extra
             maxRight = max(maxRight, marginL + size.width + marginR)
@@ -449,7 +463,7 @@ class _Engine:
         for index, child in enumerate(items):
             marginT, marginR, marginB, marginL = margins[index]
             size = self._box(
-                child, cursor + marginL, y + marginT, widths[index], None, contentW, contentH or 0.0
+                child, cursor + marginL, y + marginT, widths[index], None, contentW, contentH
             )
             heights.append(size.height)
             placed.append((child, cursor + marginL, widths[index], marginT, marginB))
@@ -493,33 +507,99 @@ class _Engine:
 
     # -- grid --------------------------------------------------------------
 
-    def _tracks(self, template: str | None, available: float, gap: float = 0.0) -> list[float]:
-        if not template:
-            return [available]
+    def _trackSpecs(self, template: str) -> list[tuple[str, float]]:
         specs: list[tuple[str, float]] = []
-        fixed = 0.0
-        fractions = 0.0
         for entry in template.split():
             if entry.endswith("fr"):
-                value = float(entry[:-2])
-                specs.append(("fr", value))
-                fractions += value
+                specs.append(("fr", max(float(entry[:-2]), 0.0)))
             elif entry == "auto":
-                specs.append(("fr", 1.0))
-                fractions += 1.0
+                specs.append(("auto", 1.0))
             elif entry.endswith("%"):
-                value = available * float(entry[:-1]) / 100.0
-                specs.append(("px", value))
-                fixed += value
+                specs.append(("percent", max(float(entry[:-1]), 0.0)))
             else:
-                value = float(entry[:-2] if entry.endswith("px") else entry)
-                specs.append(("px", value))
+                specs.append(("px", max(float(entry[:-2] if entry.endswith("px") else entry), 0.0)))
+        return specs
+
+    def _tracks(
+        self,
+        template: str | None,
+        available: float,
+        gap: float = 0.0,
+        autoSizes: Sequence[float] | None = None,
+    ) -> list[float]:
+        if not template:
+            return [available]
+        specs = self._trackSpecs(template)
+        if not specs:
+            return [available]
+        fixed = 0.0
+        fractions = 0.0
+        autoIndex = 0
+        for kind, value in specs:
+            if kind == "px":
                 fixed += value
+            elif kind == "percent":
+                fixed += available * value / 100.0
+            elif kind == "auto":
+                if autoSizes is not None and autoIndex < len(autoSizes):
+                    fixed += autoSizes[autoIndex]
+                else:
+                    fractions += value
+                autoIndex += 1
+            else:
+                fractions += value
         remaining = max(available - fixed - gap * max(len(specs) - 1, 0), 0.0)
-        return [
-            value if kind == "px" else (remaining * value / fractions if fractions else 0.0)
-            for kind, value in specs
-        ]
+        autoCount = sum(1 for kind, _ in specs if kind == "auto")
+        autoExtra = (
+            remaining / autoCount if autoSizes is not None and fractions <= 0 and autoCount else 0.0
+        )
+        sizes: list[float] = []
+        autoIndex = 0
+        for kind, value in specs:
+            if kind == "px":
+                sizes.append(value)
+            elif kind == "percent":
+                sizes.append(available * value / 100.0)
+            elif kind == "auto" and autoSizes is not None and autoIndex < len(autoSizes):
+                sizes.append(autoSizes[autoIndex] + autoExtra)
+            else:
+                sizes.append(remaining * value / fractions if fractions else 0.0)
+            if kind == "auto":
+                autoIndex += 1
+        return sizes
+
+    def _rowTracks(
+        self, template: str | None, available: float | None, gap: float, count: int
+    ) -> list[float | None]:
+        if not template:
+            return [None] * count
+        specs = self._trackSpecs(template)
+        while len(specs) < count:
+            specs.append(("implicit", 0.0))
+        specs = specs[:count]
+        if available is None:
+            return [value if kind == "px" else None for kind, value in specs]
+        fixed = 0.0
+        fractions = 0.0
+        for kind, value in specs:
+            if kind == "px":
+                fixed += value
+            elif kind == "percent":
+                fixed += available * value / 100.0
+            elif kind == "fr":
+                fractions += value
+        remaining = max(available - fixed - gap * max(count - 1, 0), 0.0)
+        sizes: list[float | None] = []
+        for kind, value in specs:
+            if kind == "px":
+                sizes.append(value)
+            elif kind == "percent":
+                sizes.append(available * value / 100.0)
+            elif kind == "fr":
+                sizes.append(remaining * value / fractions if fractions else 0.0)
+            else:
+                sizes.append(None)
+        return sizes
 
     def _grid(
         self, box: Box, x: float, y: float, contentW: float, contentH: float | None
@@ -529,38 +609,88 @@ class _Engine:
             for child in box.children
             if child.style.display != "none" and child.style.position not in ("absolute", "fixed")
         ]
-        colGap = (
-            self._len(
-                box.style.columnGap if box.style.columnGap is not None else box.style.gap, contentW
-            )
-            or 0.0
+        colGap = self._gap(
+            box.style.columnGap if box.style.columnGap is not None else box.style.gap, contentW
         )
-        tracks = self._tracks(box.style.gridTemplateColumns, contentW, colGap)
-        rowGap = (
-            self._len(box.style.rowGap if box.style.rowGap is not None else box.style.gap, contentW)
-            or 0.0
+        rowGap = self._gap(
+            box.style.rowGap if box.style.rowGap is not None else box.style.gap, contentW
         )
-        columns = len(tracks)
+        explicitRows = self._trackSpecs(box.style.gridTemplateRows or "")
+        autoFlow = box.style.gridAutoFlow or "row"
+        template = box.style.gridTemplateColumns
+        rowsPerColumn = 0
+        if autoFlow == "column":
+            rowsPerColumn = len(explicitRows) if explicitRows else 1
+            neededColumns = (len(items) + rowsPerColumn - 1) // rowsPerColumn if items else 0
+            existing = (template or "").split()
+            if neededColumns > len(existing):
+                if existing:
+                    template = " ".join([*existing, *(["auto"] * (neededColumns - len(existing)))])
+                else:
+                    template = " ".join(["1fr"] * neededColumns)
+        columnSpecs = self._trackSpecs(template) if template else []
+        columns = len(columnSpecs) if columnSpecs else 1
+        autoSizes: list[float] = []
+        autoIndexes: list[int] = []
+        for kind, _ in columnSpecs:
+            autoIndexes.append(len(autoSizes) if kind == "auto" else -1)
+            if kind == "auto":
+                autoSizes.append(0.0)
+        if autoSizes:
+            for index, child in enumerate(items):
+                columnIndex = index // rowsPerColumn if autoFlow == "column" else index % columns
+                if columnIndex < len(autoIndexes) and autoIndexes[columnIndex] >= 0:
+                    marginL = self._edges(child.style, "margin", contentW)[3]
+                    marginR = self._edges(child.style, "margin", contentW)[1]
+                    width = self._intrinsicWidth(child, contentW) + marginL + marginR
+                    slot = autoIndexes[columnIndex]
+                    autoSizes[slot] = max(autoSizes[slot], width)
+        tracks = self._tracks(template, contentW, colGap, autoSizes or None)
+        if autoFlow == "column":
+            rowCount = max(rowsPerColumn if items else 0, len(explicitRows))
+        else:
+            rowsNeeded = (len(items) + columns - 1) // columns if items else 0
+            rowCount = max(rowsNeeded, len(explicitRows))
+        rowTracks = self._rowTracks(box.style.gridTemplateRows, contentH, rowGap, rowCount)
+        cells: list[list[tuple[int, Box]]] = [[] for _ in range(rowCount)]
+        for index, child in enumerate(items):
+            if autoFlow == "column":
+                rowIndex = index % rowsPerColumn
+                columnIndex = index // rowsPerColumn
+            else:
+                rowIndex = index // columns
+                columnIndex = index % columns
+            if rowIndex < rowCount:
+                cells[rowIndex].append((columnIndex, child))
+        columnX: list[float] = []
+        nextX = x
+        for cellW in tracks:
+            columnX.append(nextX)
+            nextX += cellW + colGap
         cursorY = y
         totalH = 0.0
-        for start in range(0, len(items), columns):
-            row = items[start : start + columns]
-            rowH = 0.0
-            cursorX = x
-            for index, child in enumerate(row):
-                cellW = tracks[index]
+        for rowIndex in range(rowCount):
+            trackH = rowTracks[rowIndex]
+            rowH = trackH if trackH is not None else 0.0
+            for columnIndex, child in cells[rowIndex]:
+                cellW = tracks[columnIndex]
                 marginT, marginR, marginB, marginL = self._edges(child.style, "margin", cellW)
+                forcedH = (
+                    max(trackH - marginT - marginB, 0.0)
+                    if trackH is not None and child.style.height is None
+                    else None
+                )
                 size = self._box(
                     child,
-                    cursorX + marginL,
+                    columnX[columnIndex] + marginL,
                     cursorY + marginT,
                     max(cellW - marginL - marginR, 0.0),
-                    None,
+                    forcedH,
                     cellW,
-                    contentH or 0.0,
+                    trackH if trackH is not None else contentH,
                 )
-                rowH = max(rowH, size.height + marginT + marginB)
-                cursorX += cellW + colGap
+                if trackH is None:
+                    rowH = max(rowH, size.height + marginT + marginB)
             cursorY += rowH + rowGap
             totalH += rowH + rowGap
         usedH = contentH if contentH is not None else max(totalH - rowGap, 0.0)
@@ -601,18 +731,24 @@ class _Engine:
             )
             childX = containing.x + (left if left is not None else 0.0) + marginL
             childY = containing.y + (top if top is not None else 0.0) + marginT
-            if left is None and right is not None and width is not None:
-                childX = containing.x + containing.width - right - width - marginR
-            if top is None and bottom is not None and height is not None:
-                childY = containing.y + containing.height - bottom - height - marginB
-            self._box(child, childX, childY, width, height, containing.width, containing.height)
+            size = self._box(
+                child, childX, childY, width, height, containing.width, containing.height
+            )
+            finalX = childX
+            if left is None and right is not None:
+                finalX = containing.x + containing.width - right - size.width - marginR
+            finalY = childY
+            if top is None and bottom is not None:
+                finalY = containing.y + containing.height - bottom - size.height - marginB
+            if finalX != childX or finalY != childY:
+                self._box(child, finalX, finalY, width, height, containing.width, containing.height)
 
     # -- intrinsic ---------------------------------------------------------
 
     def _intrinsicWidth(self, box: Box, available: float) -> float:
-        padL = self._edges(box.style, "padding", available)[3]
-        padR = self._edges(box.style, "padding", available)[1]
-        border = self._len(box.style.borderWidth, available) or 0.0
+        padL = self._padding(box.style, available)[3]
+        padR = self._padding(box.style, available)[1]
+        border = self._border(box.style, available)
         padW = padL + padR + 2 * border
         explicit = self._len(box.style.width, available)
         if explicit is not None:
@@ -629,12 +765,9 @@ class _Engine:
             return padW
         direction = box.style.flexDirection or "column"
         if direction in ("row", "row-reverse"):
-            gap = (
-                self._len(
-                    box.style.columnGap if box.style.columnGap is not None else box.style.gap,
-                    available,
-                )
-                or 0.0
+            gap = self._gap(
+                box.style.columnGap if box.style.columnGap is not None else box.style.gap,
+                available,
             )
             inner = gap * max(len(children) - 1, 0)
             for child in children:

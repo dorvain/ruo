@@ -12,7 +12,8 @@ router, a JSX transform and a headless test backend with a conformance kit.
   through style properties (`display: flex | grid | block`), never through
   wrapper components like `Row` or `Grid`.
 - **CSS-like styling**: camelCase properties, `className` support, typed
-  `Style` objects in Python.
+  `Style` objects in Python, and Tailwind-like utility classes (`flex`,
+  `gap-4`, `p-2`, `bg-surface`, `rounded-md`, …).
 - **Pluggable backends**: Toga is the first backend, not the architecture.
 - **Community UI libraries**: the official `ruo-ui` is just one consumer of
   the core.
@@ -20,16 +21,28 @@ router, a JSX transform and a headless test backend with a conformance kit.
 ## Quick start
 
 ```bash
-uvx ruo create my-app
+uvx ruo new my-app
 cd my-app
 uv sync
 uv run ruo routes
 uv run ruo run
 ```
 
-`ruo create` scaffolds a file-based router app with JSX screens, a root
-layout and a `+not-found` route. `ruo routes` prints the route table and
-`ruo run` opens the app in a native Toga window.
+`ruo new` (alias of `ruo create`) scaffolds a file-based router app with JSX
+screens, a root layout, a `+not-found` route and a `ruoconfig.py`. That file
+holds the app directory, window title and size, the theme and named
+`className` classes; `[tool.ruo]` in `pyproject.toml` is read as a fallback.
+`className` accepts both named classes and utility classes without a
+stylesheet:
+
+```python
+<View className="flex flex-col gap-4 p-2 bg-surface rounded-md">
+    <Text className="text-lg font-semibold">Hello</Text>
+</View>
+```
+
+`ruo routes` prints the route table and `ruo run` opens the app in a native
+Toga window using the configured title, size, theme and classes.
 
 ## Repository layout
 

@@ -21,6 +21,11 @@ SINGLE_LINE_CASES = [
     ("x = a < B", "x = a < B"),
     ("x = (a) < B", "x = (a) < B"),
     ("x = <View {**props} />", "x = View(**(props),)"),
+    ("x = <View {...props} />", "x = View(**(props),)"),
+    ('x = <View class="card" />', "x = View(**{'class': 'card'},)"),
+    ("x = <View class={cls} />", "x = View(**{'class': (cls)},)"),
+    ("x = <View data-ready />", "x = View(**{'data-ready': True},)"),
+    ("x = prefix + <View />", "x = prefix + View()"),
     (
         'x = <View aria-label="close" />',
         "x = View(**{'aria-label': 'close'},)",
@@ -36,6 +41,17 @@ SINGLE_LINE_CASES = [
     ("x = <Text>  spaced  </Text>", "x = Text(children=['  spaced  ',])"),
     ("x = <Text>\ta\t</Text>", "x = Text(children=[' a ',])"),
     ("x = <Text>{a}{b}</Text>", "x = Text(children=[(a),(b),])"),
+    ("x = <Text>{a} {b}</Text>", "x = Text(children=[(a),' ',(b),])"),
+    ("x = <Text> {a}</Text>", "x = Text(children=[' ',(a),])"),
+    (
+        "x = <View>{/* note */}<Text>hi</Text></View>",
+        "x = View(children=[Text(children=['hi',]),])",
+    ),
+    (
+        "x = <View><Text>hi</Text>{<Icon />}</View>",
+        "x = View(children=[Text(children=['hi',]),(Icon()),])",
+    ),
+    ("x = <Comp first={a} icon={<Icon />} />", "x = Comp(first=(a),icon=(Icon()),)"),
     ("def f():\n    return <View />", "def f():\n    return View()"),
 ]
 
@@ -77,6 +93,35 @@ def test_multiline_text_is_cleaned() -> None:
     compile(result, "<test>", "exec")
 
 
+def test_multiline_jsx_comment_preserves_line_numbers() -> None:
+    source = "x = <View>\n  {/* note\n  continues */}\n  <Text>hi</Text>\n</View>"
+    result = transform(source)
+    assert result.count("\n") == source.count("\n")
+    compile(result, "<test>", "exec")
+
+
+def test_multiline_opening_tag_preserves_line_numbers() -> None:
+    source = 'x = <View\n  title="hi"\n  count={1}\n/>'
+    result = transform(source)
+    assert result.count("\n") == source.count("\n")
+    compile(result, "<test>", "exec")
+
+
+def test_multiline_attribute_string_preserves_line_numbers() -> None:
+    source = 'x = <View title="first\nsecond" />'
+    result = transform(source)
+    assert result.count("\n") == source.count("\n")
+    compile(result, "<test>", "exec")
+
+
+def test_multiline_expression_whitespace_does_not_add_spaces() -> None:
+    source = "x = <Text>\n  {a}\n  {b}\n</Text>"
+    result = transform(source)
+    assert result == "x = Text(children=[\n  (a),\n  (b),\n])"
+    assert result.count("\n") == source.count("\n")
+    compile(result, "<test>", "exec")
+
+
 def test_lowercase_tag_is_not_transformed() -> None:
     assert transform("x = <view />") == "x = <view />"
 
@@ -89,6 +134,8 @@ def test_lowercase_tag_is_not_transformed() -> None:
         "x = <>",
         "x = <View title={unclosed />",
         "x = <View title=unquoted />",
+        "x = <View {props} />",
+        "x = <View>{/* comment */</View>",
     ],
 )
 def test_errors(source: str) -> None:

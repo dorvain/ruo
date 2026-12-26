@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 from ruo_router.routes import Match, RouteTable, parsePath, scanRoutes
 
@@ -73,7 +74,7 @@ class Router:
     def _buildState(self, path: str) -> RouterState:
         pathname, _segments, query = parsePath(path)
         match = self.table.match(path)
-        params: Mapping[str, str] = dict(match.params) if match is not None else query
+        params: Mapping[str, str] = match.params if match is not None else MappingProxyType(query)
         return RouterState(
             path=path,
             pathname=pathname,

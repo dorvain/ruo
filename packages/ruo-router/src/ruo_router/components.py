@@ -16,7 +16,7 @@ from ruo import (
 )
 from ruo_router.loader import RouterError, loadComponent
 from ruo_router.router import Router, RouterState
-from ruo_router.routes import Match
+from ruo_router.routes import Match, parsePath
 
 __all__ = [
     "Link",
@@ -69,6 +69,9 @@ def _renderNotFound(router: Router, pathname: str) -> Element:
 def RouterProvider(router: Router) -> Element:
     """Provide *router* state to the tree and render the current route."""
     state, setState = useState(router.current)
+    if router.current is not state:
+        setState(router.current)
+        state = router.current
 
     def subscribe() -> Callable[[], None]:
         if router.current is not state:
@@ -110,7 +113,8 @@ def usePathname() -> str:
 
 def useSegments() -> list[str]:
     """Return the current path split into decoded segments."""
-    return [segment for segment in usePathname().split("/") if segment]
+    _, segments, _ = parsePath(useRouterState().path)
+    return list(segments)
 
 
 def useLocalSearchParams() -> dict[str, str]:

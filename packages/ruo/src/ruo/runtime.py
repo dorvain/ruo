@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from ruo.style import (
     normalizeStyle,
     resolveStyle,
 )
+from ruo.utilities import resolveClassName
 
 __all__ = [
     "Context",
@@ -215,6 +217,8 @@ def _sameValue(previous: Any, next: Any) -> bool:
     if isinstance(previous, float):
         if previous != previous and next != next:
             return True
+        if previous == 0.0 and next == 0.0:
+            return math.copysign(1.0, previous) == math.copysign(1.0, next)
         return bool(previous == next)
     if isinstance(previous, (str, int, bool, bytes)) or previous is None:
         return bool(previous == next)
@@ -236,7 +240,8 @@ def useState[T](initial: T) -> tuple[T, Callable[[Any], None]]:
     instance = _requireComponent()
     index = _nextHook(instance)
     if index == len(instance.hooks):
-        hook = _StateHook(initial)
+        value = initial() if callable(initial) else initial
+        hook = _StateHook(value)
         instance.hooks.append(hook)
     else:
         hook = _hookAt(instance, index, _StateHook)
@@ -453,29 +458,68 @@ class Root:
         finally:
             self._rendering = False
 
+    def _orderedEffects(self) -> list[tuple[ComponentInstance, _EffectHook]]:
+        pending = self.pendingEffects
+        self.pendingEffects = []
+        byInstance: dict[int, list[tuple[ComponentInstance, _EffectHook]]] = {}
+        for instance, hook in pending:
+            byInstance.setdefault(id(instance), []).append((instance, hook))
+        ordered: list[tuple[ComponentInstance, _EffectHook]] = []
+
+        def visit(instance: Instance) -> None:
+            if isinstance(instance, (ComponentInstance, HostInstance)):
+                for child in instance.mounted:
+                    visit(child)
+                if isinstance(instance, ComponentInstance):
+                    ordered.extend(byInstance.pop(id(instance), ()))
+
+        if self._instance is not None:
+            visit(self._instance)
+        for leftovers in byInstance.values():
+            for _, hook in leftovers:
+                hook.queued = False
+        return ordered
+
+    def _handleEffectError(self, instance: ComponentInstance, error: Exception) -> bool:
+        boundary = instance.errorBoundary
+        if boundary is None or boundary.unmounted:
+            return False
+        if boundary.error is None:
+            boundary.error = error
+            boundary.root.scheduleUpdate()
+            onError = boundary.props.get("onError")
+            if onError is not None:
+                try:
+                    onError(error)
+                except Exception as handlerError:
+                    if not self._handleEffectError(boundary, handlerError):
+                        raise
+        return True
+
     def _runEffects(self) -> None:
-        while self.pendingEffects:
-            instance, hook = self.pendingEffects.pop(0)
+        ordered = self._orderedEffects()
+        failed: set[int] = set()
+        for instance, hook in ordered:
             hook.queued = False
-            if instance.unmounted:
+            if instance.unmounted or hook.cleanup is None:
+                continue
+            cleanup = hook.cleanup
+            hook.cleanup = None
+            try:
+                cleanup()
+            except Exception as error:
+                failed.add(id(hook))
+                if not self._handleEffectError(instance, error):
+                    raise
+        for instance, hook in ordered:
+            if instance.unmounted or id(hook) in failed:
                 continue
             try:
-                if hook.cleanup is not None:
-                    cleanup = hook.cleanup
-                    hook.cleanup = None
-                    cleanup()
                 result = hook.effect()
                 hook.cleanup = result if callable(result) else None
             except Exception as error:
-                boundary = instance.errorBoundary
-                if boundary is None or boundary.unmounted:
+                if not self._handleEffectError(instance, error):
                     raise
-                if boundary.error is None:
-                    boundary.error = error
-                    boundary.root.scheduleUpdate()
-                    onError = boundary.props.get("onError")
-                    if onError is not None:
-                        onError(error)
 
 
 # -- reconciliation ---------------------------------------------------------
@@ -545,9 +589,7 @@ def _hostProps(element: Element, root: Root) -> Mapping[str, Any]:
 
     resolved = Style()
     if className is not None:
-        if root.styles is None:
-            raise RuntimeError(f"className {className!r} used without a stylesheet on the root")
-        resolved = root.styles.resolve(str(className))
+        resolved = resolveClassName(str(className), root.styles)
     inline = normalizeStyle(props.get("style"))
     style = resolveStyle(mergeStyles(resolved, inline), root.theme)
 
@@ -602,6 +644,14 @@ def _unmount(instance: Instance, root: Root) -> None:
             errors.append(error)
     if errors:
         raise errors[0]
+
+
+def _unmountAll(instances: Sequence[Instance], root: Root) -> None:
+    for instance in instances:
+        try:
+            _unmount(instance, root)
+        except Exception:
+            continue
 
 
 def _reconcile(
@@ -665,7 +715,7 @@ def _mountHost(parentNode: Any, element: Element, root: Root) -> HostInstance:
     try:
         instance.mounted = _reconcileChildren(node, element.type, [], element.children, root)
     except BaseException:
-        _unmount(instance, root)
+        _unmountAll([instance], root)
         raise
     return instance
 
@@ -688,8 +738,7 @@ def _mountComponent(
         _renderComponent(instance)
     except BaseException:
         instance.unmounted = True
-        for child in instance.mounted:
-            _unmount(child, root)
+        _unmountAll(instance.mounted, root)
         instance.mounted = []
         raise
     return instance
@@ -704,9 +753,9 @@ def _enclosingBoundary(parent: ComponentInstance | None) -> ComponentInstance | 
 
 
 def _unmountChildren(instance: ComponentInstance, root: Root) -> None:
-    for child in instance.mounted:
-        _unmount(child, root)
+    children = instance.mounted
     instance.mounted = []
+    _unmountAll(children, root)
 
 
 def _renderFallback(instance: ComponentInstance) -> None:
@@ -842,8 +891,7 @@ def _reconcileChildren(
                 match = None
             result.append(_reconcile(parentNode, parentKind, match, element, root))
     except BaseException:
-        for instance in result:
-            _unmount(instance, root)
+        _unmountAll(result, root)
         raise
 
     for leftover in keyed.values():

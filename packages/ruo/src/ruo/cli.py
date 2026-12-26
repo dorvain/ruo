@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
+
+from ruo.config import ConfigError, ProjectConfig, loadConfig
 
 __all__ = ["CLIError", "main"]
 
@@ -58,7 +61,7 @@ def Home() -> Element:
         setCount(lambda value: value + 1)
 
     return (
-        <View style={{"gap": 16}}>
+        <View className="flex flex-col gap-4">
             <Heading level={1}>Welcome to Ruo</Heading>
             <Card>
                 <Text>Count: {count}</Text>
@@ -154,6 +157,34 @@ package = false
 app = "app"
 """
 
+_CONFIG = """\
+\"\"\"Project configuration for __APP_NAME__.
+
+`ruo run` and `ruo routes` read this file from the project directory.
+\"\"\"
+
+from ruo.style import Style, defineStyles
+
+# Directory of the file-based routes, relative to this file.
+app = "app"
+
+# Window title and size used by `ruo run`.
+title = "__APP_NAME__"
+size = (390, 844)
+
+# Named classes for `className="..."`; utility classes such as `flex`,
+# `gap-4` or `p-2` work without being declared here.
+styles = defineStyles(
+    {
+        "card": Style(padding="lg", borderRadius="md", backgroundColor="surface"),
+    }
+)
+
+# Theme used to resolve style tokens, for example:
+# from ruo_ui import lightTheme
+# theme = lightTheme
+"""
+
 _README = """\
 # __APP_NAME__
 
@@ -166,6 +197,11 @@ uv sync
 ruo routes
 ruo run
 ```
+
+`ruoconfig.py` holds the project settings: the `app` directory, the window
+`title` and `size`, the `theme` resolved by styles, and named `className`
+classes (`styles`). `className` also accepts utility classes such as `flex`,
+`flex-col`, `gap-4`, `p-2` or `bg-surface`.
 
 Routes live in `app/`:
 
@@ -187,6 +223,7 @@ build/
 def _scaffold(target: Path, name: str) -> dict[Path, str]:
     files: dict[Path, str] = {
         target / "pyproject.toml": _PYPROJECT.replace("__APP_NAME__", name),
+        target / "ruoconfig.py": _CONFIG.replace("__APP_NAME__", name),
         target / "README.md": _README.replace("__APP_NAME__", name),
         target / ".gitignore": _GITIGNORE,
         target / "app" / "_layout.py": _LAYOUT,
@@ -230,13 +267,27 @@ def _display(directory: Path, path: Path) -> str:
     return (Path(label) / path.relative_to(directory)).as_posix()
 
 
+def _resolveDirectory(args: argparse.Namespace) -> tuple[Path, ProjectConfig]:
+    """Return the app directory and the project configuration that applies."""
+    raw = getattr(args, "directory", None)
+    start = Path.cwd() if raw is None else Path(str(raw))
+    try:
+        config = loadConfig(start)
+    except ConfigError as error:
+        raise CLIError(str(error)) from error
+    if raw is not None:
+        return Path(str(raw)).expanduser(), config
+    app = Path(config.app).expanduser()
+    return (app if app.is_absolute() else config.root / app), config
+
+
 def _routes(args: argparse.Namespace) -> int:
     try:
         from ruo_router import scanRoutes
     except ImportError as error:
         raise CLIError("the routes command requires ruo-router") from error
 
-    directory = Path(str(args.directory))
+    directory, _config = _resolveDirectory(args)
     if not directory.is_dir():
         raise CLIError(f"app directory not found: {directory}")
     table = scanRoutes(directory)
@@ -265,7 +316,7 @@ def _run(args: argparse.Namespace) -> int:
     except ImportError as error:
         raise CLIError("the run command requires ruo-router") from error
 
-    directory = Path(str(args.directory))
+    directory, config = _resolveDirectory(args)
     if not directory.is_dir():
         raise CLIError(f"app directory not found: {directory}")
     try:
@@ -273,13 +324,48 @@ def _run(args: argparse.Namespace) -> int:
     except ImportError as error:
         raise CLIError("the run command requires ruo-toga") from error
 
-    title = _run_title(directory)
+    title = config.title if config.title is not None else _run_title(directory)
+    options: dict[str, Any] = {}
+    if config.size is not None:
+        options["size"] = config.size
+    if config.theme is not None:
+        options["theme"] = config.theme
+    if config.styles is not None:
+        options["styles"] = config.styles
+
+    resolved = directory.resolve()
+    finder: Any = None
+    uninstallFinder: Callable[[Any], None] | None = None
     try:
-        app = RuoApp(RouterProvider(router=createRouter(directory)), title=title)
-        print(f"Running {title} from {directory.as_posix()}")
-        app.run()
-    except Exception as error:
-        raise CLIError(str(error) or type(error).__name__) from error
+        from ruo_lang import JsxFinder, install, uninstall
+    except ImportError:
+        pass
+    else:
+        alreadyInstalled = any(
+            isinstance(item, JsxFinder) and item.roots == (resolved,) for item in sys.meta_path
+        )
+        if not alreadyInstalled:
+            finder = install([resolved])
+            uninstallFinder = uninstall
+    addedPath = str(resolved) not in sys.path
+    if addedPath:
+        sys.path.insert(0, str(resolved))
+    try:
+        try:
+            app = RuoApp(
+                RouterProvider(router=createRouter(directory)),
+                title=title,
+                **options,
+            )
+            print(f"Running {title} from {directory.as_posix()}")
+            app.run()
+        except Exception as error:
+            raise CLIError(str(error) or type(error).__name__) from error
+    finally:
+        if finder is not None and uninstallFinder is not None:
+            uninstallFinder(finder)
+        if addedPath:
+            sys.path.remove(str(resolved))
     return 0
 
 
@@ -288,16 +374,30 @@ def _buildParser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=_version())
     subparsers = parser.add_subparsers(dest="command")
 
-    create = subparsers.add_parser("create", help="scaffold a new Ruo app")
+    create = subparsers.add_parser(
+        "create",
+        aliases=["new"],
+        help="scaffold a new Ruo app (alias: new)",
+    )
     create.add_argument("path", help="directory to create")
     create.set_defaults(handler=_create)
 
     routes = subparsers.add_parser("routes", help="list the file-based routes of an app")
-    routes.add_argument("directory", nargs="?", default="app", help="app directory (default: app)")
+    routes.add_argument(
+        "directory",
+        nargs="?",
+        default=None,
+        help="app directory (default: from ruoconfig.py or 'app')",
+    )
     routes.set_defaults(handler=_routes)
 
     run = subparsers.add_parser("run", help="run an app in a native window")
-    run.add_argument("directory", nargs="?", default="app", help="app directory (default: app)")
+    run.add_argument(
+        "directory",
+        nargs="?",
+        default=None,
+        help="app directory (default: from ruoconfig.py or 'app')",
+    )
     run.set_defaults(handler=_run)
     return parser
 

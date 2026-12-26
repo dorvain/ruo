@@ -219,6 +219,29 @@ def test_light_theme_resolves_tokens_through_the_root() -> None:
     assert result.getByKind("View").props["style"].backgroundColor == "#F7F8FA"
 
 
+def test_theme_provider_applies_tokens_to_descendant_ui_components() -> None:
+    result = render(
+        ThemeProvider(
+            theme=lightTheme,
+            children=[
+                Screen(
+                    testID="screen",
+                    style=Style(padding=0),
+                    children=[
+                        Card(
+                            testID="card",
+                            children=[Heading(level=1, children=["Title"])],
+                        )
+                    ],
+                )
+            ],
+        )
+    )
+    assert styleOf(result, "screen").backgroundColor == "#F7F8FA"
+    assert styleOf(result, "card").backgroundColor == "#FFFFFF"
+    assert result.getByText("Title").props["style"].color == "#111318"
+
+
 def test_node_text_helper_works_with_ui_components() -> None:
     result = render(Button(title="Go", testID="go"))
     assert nodeText(result.getByTestID("go")) == "Go"

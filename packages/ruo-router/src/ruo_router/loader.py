@@ -31,9 +31,17 @@ def loadComponent(path: Path) -> Component:
     module_name = f"_ruo_route_{digest}"
     module = ModuleType(module_name)
     module.__file__ = str(path)
+    previous = sys.modules.get(module_name)
     sys.modules[module_name] = module
-    exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
-    component = getattr(module, "default", None)
-    if not isinstance(component, Component):
-        raise RouterError(f"route file {path} must define a default component")
+    try:
+        exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
+        component = getattr(module, "default", None)
+        if not isinstance(component, Component):
+            raise RouterError(f"route file {path} must define a default component")
+    except BaseException:
+        if previous is None:
+            sys.modules.pop(module_name, None)
+        else:
+            sys.modules[module_name] = previous
+        raise
     return component

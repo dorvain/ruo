@@ -55,6 +55,14 @@ def test_scan_ignores_underscore_files_and_not_found(tmp_path: Path) -> None:
     assert table.not_found == tmp_path / "+not-found.py"
 
 
+def test_scan_ignores_dot_prefixed_files(tmp_path: Path) -> None:
+    write(tmp_path, "index.py")
+    write(tmp_path, ".hidden.py")
+    write(tmp_path, ".drafts/preview.py")
+    table = scanRoutes(tmp_path)
+    assert {route.pattern for route in table.routes} == {"/"}
+
+
 def test_route_layouts_are_collected_from_root_to_leaf(tmp_path: Path) -> None:
     table = scanRoutes(makeApp(tmp_path))
     by_pattern = {route.pattern: route for route in table.routes}
@@ -134,6 +142,16 @@ def test_dynamic_route_wins_over_catch_all(tmp_path: Path) -> None:
     match = table.match("/docs/intro")
     assert match is not None
     assert match.route.pattern == "/docs/[slug]"
+
+
+def test_earlier_static_segments_win_route_ties(tmp_path: Path) -> None:
+    write(tmp_path, "a/[x]/c.py")
+    write(tmp_path, "a/b/[y].py")
+    table = scanRoutes(tmp_path)
+    match = table.match("/a/b/c")
+    assert match is not None
+    assert match.route.pattern == "/a/b/[y]"
+    assert match.params == {"y": "c"}
 
 
 def test_catch_all_captures_remaining_segments(tmp_path: Path) -> None:

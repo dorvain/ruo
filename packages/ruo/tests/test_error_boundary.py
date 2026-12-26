@@ -380,6 +380,140 @@ def test_siblings_outside_the_boundary_keep_updating_after_an_error() -> None:
     assert nodeText(result.getByText("count 1")) == "count 1"
 
 
+def test_boundary_still_shows_fallback_when_failed_children_cleanup_raises() -> None:
+    events: list[str] = []
+
+    @component
+    def Fragile(explode: bool) -> Element:
+        def effect() -> Callable[[], None]:
+            events.append("mount fragile")
+
+            def cleanup() -> None:
+                events.append("cleanup fragile")
+                raise RuntimeError("cleanup failed")
+
+            return cleanup
+
+        useEffect(effect, [])
+        if explode:
+            raise ValueError("render failed")
+        return text("fragile")
+
+    @component
+    def Sibling() -> Element:
+        def effect() -> Callable[[], None]:
+            events.append("mount sibling")
+
+            def cleanup() -> None:
+                events.append("cleanup sibling")
+
+            return cleanup
+
+        useEffect(effect, [])
+        return text("sibling")
+
+    @component
+    def App() -> Element:
+        explode, setExplode = useState(False)
+        return View(
+            children=[
+                View(testID="break", onPress=lambda: setExplode(True)),
+                ErrorBoundary(
+                    fallback=lambda error: text(f"fallback: {error}"),
+                    children=[Fragile(explode=explode), Sibling()],
+                ),
+            ]
+        )
+
+    result = render(App())
+    result.fireEvent(result.getByTestID("break"), "press")
+    assert nodeText(result.getByText("fallback: render failed")) == "fallback: render failed"
+    assert events == [
+        "mount fragile",
+        "mount sibling",
+        "cleanup fragile",
+        "cleanup sibling",
+    ]
+
+
+def test_partial_update_cleanup_errors_do_not_replace_the_render_error() -> None:
+    events: list[str] = []
+
+    @component
+    def Updating() -> Element:
+        def effect() -> Callable[[], None]:
+            def cleanup() -> None:
+                events.append("cleanup")
+                raise RuntimeError("cleanup failed")
+
+            return cleanup
+
+        useEffect(effect, [])
+        return text("updating")
+
+    @component
+    def Fragile(explode: bool) -> Element:
+        if explode:
+            raise ValueError("render failed")
+        return text("fragile")
+
+    @component
+    def App() -> Element:
+        explode, setExplode = useState(False)
+        return View(
+            children=[
+                View(testID="break", onPress=lambda: setExplode(True)),
+                ErrorBoundary(
+                    fallback=lambda error: text(f"fallback: {error}"),
+                    children=[Updating(), Fragile(explode=explode)],
+                ),
+            ]
+        )
+
+    result = render(App())
+    result.fireEvent(result.getByTestID("break"), "press")
+    assert nodeText(result.getByText("fallback: render failed")) == "fallback: render failed"
+    assert events == ["cleanup"]
+
+
+def test_effect_error_handler_failures_propagate_to_the_outer_boundary() -> None:
+    errors: list[str] = []
+
+    def badOnError(error: BaseException) -> None:
+        errors.append(str(error))
+        raise RuntimeError(f"handler failed: {error}")
+
+    @component
+    def EffectBoom() -> Element:
+        def effect() -> None:
+            raise ValueError("effect boom")
+
+        useEffect(effect, [])
+        return text("mounted")
+
+    result = render(
+        View(
+            children=[
+                ErrorBoundary(
+                    fallback=lambda error: text(f"outer: {error}"),
+                    onError=lambda error: errors.append(str(error)),
+                    children=[
+                        ErrorBoundary(
+                            fallback=text("inner fallback"),
+                            onError=badOnError,
+                            children=[EffectBoom()],
+                        )
+                    ],
+                )
+            ]
+        )
+    )
+    assert nodeText(result.getByText("outer: handler failed: effect boom")) == (
+        "outer: handler failed: effect boom"
+    )
+    assert errors == ["effect boom", "handler failed: effect boom"]
+
+
 def test_nested_boundaries_keep_the_inner_fallback_only() -> None:
     errors: list[BaseException] = []
     result = render(

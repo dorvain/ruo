@@ -45,6 +45,13 @@ def test_install_is_idempotent(tmp_path: Path) -> None:
         uninstall(finder)
 
 
+def test_uninstall_is_idempotent(tmp_path: Path) -> None:
+    finder = install([tmp_path])
+    uninstall(finder)
+    uninstall(finder)
+    assert finder not in sys.meta_path
+
+
 def test_import_hook_is_scoped_to_roots(tmp_path: Path) -> None:
     module_path = tmp_path / "plain_app.py"
     module_path.write_text("VALUE = 1\n", encoding="utf-8")
@@ -58,3 +65,23 @@ def test_import_hook_is_scoped_to_roots(tmp_path: Path) -> None:
         sys.path.remove(str(tmp_path))
         uninstall(finder)
         sys.modules.pop("plain_app", None)
+
+
+def test_import_hook_supports_multiple_roots(tmp_path: Path) -> None:
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+    first_root.mkdir()
+    second_root.mkdir()
+    (first_root / "jsx_app.py").write_text(MODULE_SOURCE, encoding="utf-8")
+
+    first_finder = install([first_root])
+    second_finder = install([second_root])
+    sys.path.insert(0, str(first_root))
+    try:
+        module = importlib.import_module("jsx_app")
+        assert module.App() == ("View", {"children": ["Hello ", "World"]})
+    finally:
+        sys.path.remove(str(first_root))
+        uninstall(second_finder)
+        uninstall(first_finder)
+        sys.modules.pop("jsx_app", None)

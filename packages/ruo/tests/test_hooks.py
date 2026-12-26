@@ -189,6 +189,31 @@ def test_setter_identity_is_stable_across_renders() -> None:
     assert effect_runs == 1
 
 
+def test_use_state_lazy_initializer_runs_once() -> None:
+    calls = 0
+    setters: list[Callable[[Any], None]] = []
+
+    def init() -> int:
+        nonlocal calls
+        calls += 1
+        return 42
+
+    @component
+    def App() -> Element:
+        value, setValue = useState(init)
+        setters.append(setValue)
+        return Text(children=[str(value)])
+
+    root, container = makeRoot()
+    root.render(App())
+    assert calls == 1
+    assert toDict(container)["children"][0]["children"] == ["42"]
+
+    setters[0](7)
+    assert calls == 1
+    assert toDict(container)["children"][0]["children"] == ["7"]
+
+
 def test_functional_state_update() -> None:
     setters: list[Callable[[Any], None]] = []
 
@@ -457,6 +482,28 @@ def test_bool_and_int_dependencies_are_different() -> None:
     assert runs == 2
 
 
+def test_negative_zero_dependency_reruns_the_effect() -> None:
+    runs = 0
+    setters: list[Callable[[Any], None]] = []
+
+    @component
+    def App() -> Element:
+        value, setValue = useState(0.0)
+        setters.append(setValue)
+
+        def effect() -> None:
+            nonlocal runs
+            runs += 1
+
+        useEffect(effect, [value])
+        return Text(children=[str(value)])
+
+    root, _ = makeRoot()
+    root.render(App())
+    setters[0](-0.0)
+    assert runs == 2
+
+
 def test_setting_the_same_state_value_skips_a_render() -> None:
     renders = 0
     setters: list[Callable[[Any], None]] = []
@@ -515,3 +562,72 @@ def test_render_phase_update_runs_an_effect_once_with_the_final_deps() -> None:
     root.render(App())
     assert toDict(container)["children"][0]["children"] == ["1"]
     assert runs == [1]
+
+
+def test_mount_effects_run_in_tree_post_order() -> None:
+    order: list[str] = []
+
+    @component
+    def Parent() -> Element:
+        def effect() -> None:
+            order.append("parent")
+
+        useEffect(effect, [])
+        return View(children=[Child(name="first"), Branch()])
+
+    @component
+    def Branch() -> Element:
+        def effect() -> None:
+            order.append("branch")
+
+        useEffect(effect, [])
+        return View(children=[Child(name="nested")])
+
+    @component
+    def Child(name: str) -> Element:
+        def effect() -> None:
+            order.append(name)
+
+        useEffect(effect, [])
+        return Text(children=[name])
+
+    root, _ = makeRoot()
+    root.render(Parent())
+    assert order == ["first", "nested", "branch", "parent"]
+
+
+def test_update_effects_run_all_cleanups_before_new_setups() -> None:
+    order: list[str] = []
+    setters: list[Callable[[Any], None]] = []
+
+    def effect(name: str, value: int) -> Callable[[], None]:
+        order.append(f"{name}:{value}")
+
+        def cleanup() -> None:
+            order.append(f"cleanup-{name}:{value}")
+
+        return cleanup
+
+    @component
+    def Parent(value: int) -> Element:
+        useEffect(lambda: effect("parent", value), [value])
+        return View(children=[Child(value=value)])
+
+    @component
+    def Child(value: int) -> Element:
+        useEffect(lambda: effect("child", value), [value])
+        return Text(children=[str(value)])
+
+    @component
+    def App() -> Element:
+        value, setValue = useState(1)
+        setters.append(setValue)
+        return Parent(value=value)
+
+    root, _ = makeRoot()
+    root.render(App())
+    assert order == ["child:1", "parent:1"]
+
+    order.clear()
+    setters[0](2)
+    assert order == ["cleanup-child:1", "cleanup-parent:1", "child:2", "parent:2"]

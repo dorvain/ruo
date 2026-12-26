@@ -125,6 +125,11 @@ def test_text_must_be_inside_text() -> None:
         root.render(View(children=["oops"]))
 
 
+def test_dict_children_are_rejected_instead_of_flattened() -> None:
+    with pytest.raises(TypeError, match="invalid child"):
+        View(children=[{"id": 1}])
+
+
 def test_hooks_require_a_component() -> None:
     with pytest.raises(RuntimeError, match="inside a component"):
         useState(0)

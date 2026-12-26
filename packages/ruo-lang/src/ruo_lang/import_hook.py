@@ -48,10 +48,10 @@ class JsxFinder(importlib.abc.MetaPathFinder):
     ) -> ModuleSpec | None:
         spec = importlib.machinery.PathFinder.find_spec(fullname, path)
         if spec is None or not isinstance(spec.loader, importlib.machinery.SourceFileLoader):
-            return spec
+            return None
         origin = spec.origin
         if origin is None or not self._is_under_roots(origin):
-            return spec
+            return None
         spec.loader = JsxLoader(origin)
         return spec
 
@@ -78,4 +78,5 @@ def install(roots: Sequence[str | Path] | None = None) -> JsxFinder:
 
 def uninstall(finder: JsxFinder) -> None:
     """Remove a finder returned by :func:`install`."""
-    sys.meta_path.remove(finder)
+    if finder in sys.meta_path:
+        sys.meta_path.remove(finder)

@@ -6,7 +6,8 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
 
 from ruo import Element, Text, TextInput, View, component
-from ruo.style import LengthInput, Style, mergeStyles, normalizeStyle
+from ruo.style import LengthInput, Style, Theme, mergeStyles, normalizeStyle, resolveStyle
+from ruo_ui.theme import _useProvidedTheme
 
 __all__ = ["Button", "Card", "Divider", "Heading", "Screen", "Spacer", "TextField"]
 
@@ -16,6 +17,15 @@ ButtonVariant = Literal["primary", "secondary", "danger", "ghost"]
 
 def _merge(base: Style, style: StyleInput) -> Style:
     return mergeStyles(base, normalizeStyle(style))
+
+
+def _themed(base: Style, style: StyleInput, theme: Theme | None) -> Style:
+    merged = _merge(base, style)
+    return merged if theme is None else resolveStyle(merged, theme)
+
+
+def _resolve(style: Style, theme: Theme | None) -> Style:
+    return style if theme is None else resolveStyle(style, theme)
 
 
 def _with(target: dict[str, Any], **items: Any) -> dict[str, Any]:
@@ -33,7 +43,8 @@ def Screen(
     testID: str | None = None,
 ) -> Element:
     """A full-viewport container with the app background."""
-    props: dict[str, Any] = {"style": _merge(_SCREEN, style), "children": list(children)}
+    theme = _useProvidedTheme()
+    props: dict[str, Any] = {"style": _themed(_SCREEN, style, theme), "children": list(children)}
     return View(**_with(props, testID=testID))
 
 
@@ -52,10 +63,11 @@ def Heading(
     testID: str | None = None,
 ) -> Element:
     """A text heading with typography for levels 1 to 3."""
+    theme = _useProvidedTheme()
     if level not in _HEADINGS:
         raise ValueError(f"heading level must be 1, 2 or 3, got {level!r}")
     base = mergeStyles(Style(color="on-surface"), _HEADINGS[level])
-    props: dict[str, Any] = {"style": _merge(base, style), "children": list(children)}
+    props: dict[str, Any] = {"style": _themed(base, style, theme), "children": list(children)}
     return Text(**_with(props, testID=testID))
 
 
@@ -92,18 +104,22 @@ def Button(
     **props: Any,
 ) -> Element:
     """A pressable button with variant colors and a disabled state."""
+    theme = _useProvidedTheme()
     if variant not in _BUTTON_VARIANTS:
         raise ValueError(f"unknown button variant: {variant!r}")
-    merged = _merge(mergeStyles(_BUTTON_BASE, _BUTTON_VARIANTS[variant]), style)
+    merged = _themed(mergeStyles(_BUTTON_BASE, _BUTTON_VARIANTS[variant]), style, theme)
     if disabled:
         merged = mergeStyles(merged, Style(opacity=0.4))
     label = Text(
         **{
-            "style": Style(
-                color=_BUTTON_LABEL_COLORS[variant],
-                fontSize=16,
-                fontWeight=600,
-                textAlign="center",
+            "style": _resolve(
+                Style(
+                    color=_BUTTON_LABEL_COLORS[variant],
+                    fontSize=16,
+                    fontWeight=600,
+                    textAlign="center",
+                ),
+                theme,
             ),
             "children": [title],
         }
@@ -131,8 +147,9 @@ def Card(
     **props: Any,
 ) -> Element:
     """A surface container with padding, rounding and spacing."""
+    theme = _useProvidedTheme()
     cardProps: dict[str, Any] = dict(props)
-    cardProps["style"] = _merge(_CARD, style)
+    cardProps["style"] = _themed(_CARD, style, theme)
     cardProps["children"] = list(children)
     return View(**_with(cardProps, testID=testID))
 
@@ -143,14 +160,16 @@ _DIVIDER = Style(height=1, backgroundColor="border")
 @component
 def Divider(style: StyleInput = None, testID: str | None = None) -> Element:
     """A one-pixel horizontal rule."""
-    props: dict[str, Any] = {"style": _merge(_DIVIDER, style)}
+    theme = _useProvidedTheme()
+    props: dict[str, Any] = {"style": _themed(_DIVIDER, style, theme)}
     return View(**_with(props, testID=testID))
 
 
 @component
 def Spacer(size: LengthInput = "sm", testID: str | None = None) -> Element:
     """A fixed vertical gap sized by a spacing token or length."""
-    props: dict[str, Any] = {"style": Style(height=size)}
+    theme = _useProvidedTheme()
+    props: dict[str, Any] = {"style": _resolve(Style(height=size), theme)}
     return View(**_with(props, testID=testID))
 
 
@@ -180,8 +199,9 @@ def TextField(
     **props: Any,
 ) -> Element:
     """A labelled text input with optional error message."""
+    theme = _useProvidedTheme()
     inputProps: dict[str, Any] = dict(props)
-    inputProps["style"] = _merge(_INPUT, style)
+    inputProps["style"] = _themed(_INPUT, style, theme)
     inputProps["value"] = value
     if onChangeText is not None:
         inputProps["onChangeText"] = onChangeText
@@ -194,8 +214,8 @@ def TextField(
         return field
     children: list[Element] = []
     if label is not None:
-        children.append(Text(**{"style": _FIELD_LABEL, "children": [label]}))
+        children.append(Text(**{"style": _resolve(_FIELD_LABEL, theme), "children": [label]}))
     children.append(field)
     if error is not None:
-        children.append(Text(**{"style": _FIELD_ERROR, "children": [error]}))
-    return View(style=_FIELD, children=children)
+        children.append(Text(**{"style": _resolve(_FIELD_ERROR, theme), "children": [error]}))
+    return View(style=_resolve(_FIELD, theme), children=children)

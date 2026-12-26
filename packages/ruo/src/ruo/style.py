@@ -232,6 +232,11 @@ class Theme:
             return AUTO
         if value.endswith("%"):
             return Percent(float(value[:-1]))
+        if value.endswith("px"):
+            try:
+                return float(value[:-2])
+            except ValueError:
+                pass
         for group in groups:
             if value in group:
                 return group[value]

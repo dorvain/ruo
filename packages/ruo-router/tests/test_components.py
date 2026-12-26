@@ -169,6 +169,42 @@ def test_direct_router_push_updates_the_rendered_tree(tmp_path: Path) -> None:
     assert result.getByTestID("about")
 
 
+def test_swapping_the_router_prop_does_not_render_stale_state(tmp_path: Path) -> None:
+    def guarded_route(label: str) -> str:
+        return f"""
+from ruo import Element, Text, component
+from ruo_router import useRouter, useRouterState
+
+@component
+def Screen():
+    router = useRouter()
+    state = useRouterState()
+    if router.current.pathname != state.pathname:
+        raise RuntimeError(f"stale state: {{router.current.pathname}} vs {{state.pathname}}")
+    return Text(children=[{label!r}])
+
+default = Screen
+"""
+
+    first_dir = tmp_path / "first"
+    second_dir = tmp_path / "second"
+    write(first_dir, "index.py", guarded_route("first"))
+    write(second_dir, "about.py", guarded_route("second"))
+    first = Router(scanRoutes(first_dir))
+    second = Router(scanRoutes(second_dir), initial="/about")
+
+    result = render(RouterProvider(router=first))
+    assert result.getByText("first")
+    result.rerender(RouterProvider(router=second))
+    assert result.getByText("second")
+    assert result.queryByText("first") is None
+
+    first.push("/stale")
+    assert result.getByText("second")
+    second.push("/elsewhere")
+    assert result.queryByText("second") is None
+
+
 def test_changing_params_remounts_the_screen(tmp_path: Path) -> None:
     counter_route = """
 from ruo import Element, Text, View, component, useState
@@ -283,3 +319,21 @@ default = Page
     router.push("/nested/77")
     result = render(RouterProvider(router=router))
     assert nodeText(result.getByTestID("inner")) == "77"
+
+
+def test_use_segments_preserves_encoded_slashes(tmp_path: Path) -> None:
+    page = """
+from ruo import Element, Text, component
+from ruo_router import useSegments
+
+@component
+def Page():
+    return Text(testID="segments", children=["|".join(useSegments())])
+
+default = Page
+"""
+    write(tmp_path, "encoded/[value].py", page)
+    router = Router(scanRoutes(tmp_path))
+    router.push("/encoded/a%2Fb?ref=mail")
+    result = render(RouterProvider(router=router))
+    assert nodeText(result.getByTestID("segments")) == "encoded|a/b"

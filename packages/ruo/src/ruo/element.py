@@ -69,6 +69,8 @@ def normalizeChildren(value: Any) -> tuple[Element | str, ...]:
             result.append(str(item))
         elif isinstance(item, (str, Element)):
             result.append(item)
+        elif isinstance(item, Mapping):
+            raise TypeError(f"invalid child: {item!r}")
         elif isinstance(item, Iterable):
             for sub in item:
                 walk(sub)

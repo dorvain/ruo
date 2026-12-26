@@ -31,7 +31,7 @@ lightTheme = Theme(
     fonts=dict(darkTheme.fonts),
 )
 
-_ThemeContext = Context[Theme](darkTheme)
+_ThemeContext = Context[Theme | None](None)
 
 
 @component
@@ -40,6 +40,11 @@ def ThemeProvider(theme: Theme, children: Sequence[Any] = ()) -> Element:
     return _ThemeContext.Provider(value=theme, children=children)
 
 
+def _useProvidedTheme() -> Theme | None:
+    return useContext(_ThemeContext)
+
+
 def useTheme() -> Theme:
     """Return the nearest provided theme, or :data:`darkTheme`."""
-    return useContext(_ThemeContext)
+    provided = _useProvidedTheme()
+    return provided if provided is not None else darkTheme

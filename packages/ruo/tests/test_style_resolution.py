@@ -112,6 +112,55 @@ def test_class_name_is_resolved_against_the_stylesheet() -> None:
     assert "className" not in node["props"]
 
 
+def test_utility_class_name_resolves_without_a_stylesheet() -> None:
+    root, container = makeRoot()
+    root.render(
+        View(
+            className="flex flex-col gap-4 p-2 bg-surface",
+            children=[Text(children=["hi"])],
+        )
+    )
+
+    props = toDict(container)["children"][0]["props"]
+    assert props["style"] == Style(
+        display="flex",
+        flexDirection="column",
+        gap=16.0,
+        padding=8.0,
+        backgroundColor="#14161C",
+    )
+
+
+def test_utility_class_names_resolve_in_the_root_theme() -> None:
+    theme = Theme(
+        spacing={"huge": 64},
+        radii={"full": 9999},
+        colors={"brand": "#00AAFF"},
+    )
+    root, container = makeRoot(theme=theme)
+    root.render(View(className="bg-brand w-1/2 rounded-full", children=[]))
+
+    props = toDict(container)["children"][0]["props"]
+    assert props["style"] == Style(
+        backgroundColor="#00AAFF", width=Percent(50), borderRadius=9999.0
+    )
+
+
+def test_named_class_utility_and_inline_style_merge_in_order() -> None:
+    sheet = defineStyles({"card": Style(padding="lg", backgroundColor="surface")})
+    root, container = makeRoot(styles=sheet)
+    root.render(
+        View(
+            className="card gap-4 p-2",
+            style={"padding": 2},
+            children=[Text(children=["hi"])],
+        )
+    )
+
+    props = toDict(container)["children"][0]["props"]
+    assert props["style"] == Style(padding=2.0, backgroundColor="#14161C", gap=16.0)
+
+
 def test_inline_style_overrides_class_name() -> None:
     sheet = defineStyles({"card": Style(padding="lg", borderRadius="md")})
     root, container = makeRoot(styles=sheet)

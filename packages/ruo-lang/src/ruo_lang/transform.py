@@ -22,6 +22,7 @@ untouched.
 from __future__ import annotations
 
 import html
+import keyword
 import re
 
 __all__ = ["JSXSyntaxError", "transform"]
@@ -41,13 +42,30 @@ _EXPRESSION_START = frozenset(
         ",",
         ":",
         "=",
+        ";",
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        "@",
+        "&",
+        "|",
+        "^",
+        "~",
+        "<",
+        ">",
         "return",
         "lambda",
         "and",
         "or",
         "not",
         "if",
+        "elif",
         "else",
+        "while",
+        "with",
+        "from",
         "in",
         "is",
         "yield",
@@ -136,8 +154,10 @@ class _Transformer:
         return JSXSyntaxError(f"{self.filename}:{line}:{column}: {message}")
 
     def _skip_space(self) -> None:
+        start = self.i
         while self.i < len(self.source) and self.source[self.i] in " \t\r\n":
             self._advance()
+        self._emit("\n" * self.source[start : self.i].count("\n"))
 
     def _expect(self, text: str) -> None:
         if not self._startswith(text):
@@ -291,9 +311,14 @@ class _Transformer:
 
             if ch == "{":
                 self._advance()
-                if self._startswith("**"):
+                if self._startswith("..."):
+                    self._advance(3)
+                elif self._startswith("**"):
                     self._advance(2)
+                else:
+                    raise self._error("expected a spread attribute")
                 self._emit("**(")
+                self.last = "("
                 self._python(stop_at_brace=True)
                 self._expect("}")
                 self._emit("),")
@@ -303,7 +328,7 @@ class _Transformer:
             self._skip_space()
 
             if self._peek() != "=":
-                self._emit(f"{name}=True,")
+                self._emit_property(name, "True")
                 continue
 
             self._advance()
@@ -313,12 +338,18 @@ class _Transformer:
             if value_start in "'\"":
                 value = self._jsx_string()
                 self._emit_property(name, repr(html.unescape(value)))
+                self._emit("\n" * len(re.findall(r"\r\n|\r|\n", value)))
             elif value_start == "{":
                 self._advance()
-                self._emit(f"{name}=(")
+                start = len(self.out)
+                self._emit("(")
+                self.last = "("
                 self._python(stop_at_brace=True)
                 self._expect("}")
-                self._emit("),")
+                self._emit(")")
+                code = "".join(self.out[start:])
+                del self.out[start:]
+                self._emit_property(name, code)
             else:
                 raise self._error(f"invalid value for attribute {name!r}")
 
@@ -334,7 +365,7 @@ class _Transformer:
         return self.source[start : self.i]
 
     def _emit_property(self, name: str, code: str) -> None:
-        if name.isidentifier():
+        if name.isidentifier() and not keyword.iskeyword(name):
             self._emit(f"{name}={code},")
         else:
             self._emit(f"**{{{name!r}: {code}}},")
@@ -364,9 +395,12 @@ class _Transformer:
                 self._element()
                 self._emit(",")
                 continue
+            if ch == "{" and self._jsx_comment():
+                continue
             if ch == "{":
                 self._advance()
                 self._emit("(")
+                self.last = "("
                 self._python(stop_at_brace=True)
                 self._expect("}")
                 self._emit("),")
@@ -376,13 +410,33 @@ class _Transformer:
             while self.i < len(self.source) and self.source[self.i] not in "<{":
                 self._advance()
             raw = self.source[start : self.i]
-            if raw.strip():
-                cleaned = _cleanText(html.unescape(raw))
-                if cleaned:
-                    self._emit(f"{cleaned!r},")
+            cleaned = _cleanText(html.unescape(raw))
+            if cleaned:
+                self._emit(f"{cleaned!r},")
                 self._emit("\n" * raw.count("\n"))
             else:
                 self._emit(raw)
+
+    def _jsx_comment(self) -> bool:
+        if self._peek() != "{":
+            return False
+        index = self.i + 1
+        while index < len(self.source) and self.source[index] in " \t\r\n":
+            index += 1
+        if not self.source.startswith("/*", index):
+            return False
+        end = self.source.find("*/", index + 2)
+        if end == -1:
+            raise self._error("unterminated JSX comment")
+        index = end + 2
+        while index < len(self.source) and self.source[index] in " \t\r\n":
+            index += 1
+        if index >= len(self.source) or self.source[index] != "}":
+            raise self._error("expected '}' after JSX comment")
+        comment = self.source[self.i : index + 1]
+        self._emit("\n" * comment.count("\n"))
+        self._advance(index + 1 - self.i)
+        return True
 
     def _closing_tag(self, expected: str | None) -> None:
         self._expect("<")

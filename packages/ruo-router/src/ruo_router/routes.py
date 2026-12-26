@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from urllib.parse import parse_qs, unquote, urlsplit
 
 __all__ = ["Match", "Route", "RouteTable", "matchRoute", "parsePath", "scanRoutes"]
@@ -62,11 +63,12 @@ def _is_catch_all(segment: str) -> bool:
     return segment.startswith("[...") and segment.endswith("]")
 
 
-def _score(segments: tuple[str, ...]) -> tuple[int, int, int]:
-    static = sum(1 for segment in segments if not segment.startswith("["))
-    dynamic = sum(1 for segment in segments if _is_dynamic(segment))
+def _score(segments: tuple[str, ...]) -> tuple[int, ...]:
     catch_all = any(_is_catch_all(segment) for segment in segments)
-    return (0 if catch_all else 1, static, -dynamic)
+    specificity = tuple(
+        0 if _is_catch_all(segment) else 1 if _is_dynamic(segment) else 2 for segment in segments
+    )
+    return (0 if catch_all else 1, *specificity)
 
 
 def _matchSegments(pattern: tuple[str, ...], actual: tuple[str, ...]) -> dict[str, str] | None:
@@ -89,7 +91,7 @@ def _matchSegments(pattern: tuple[str, ...], actual: tuple[str, ...]) -> dict[st
 def matchRoute(routes: Sequence[Route], path: str) -> Match | None:
     """Return the best route matching *path*, or ``None``."""
     pathname, segments, query = parsePath(path)
-    best: tuple[tuple[int, int, int], Route, dict[str, str]] | None = None
+    best: tuple[tuple[int, ...], Route, dict[str, str]] | None = None
     for route in routes:
         params = _matchSegments(route.segments, segments)
         if params is None:
@@ -100,7 +102,7 @@ def matchRoute(routes: Sequence[Route], path: str) -> Match | None:
     if best is None:
         return None
     _, route, params = best
-    return Match(route, {**params, **query}, pathname)
+    return Match(route, MappingProxyType({**params, **query}), pathname)
 
 
 def _is_group(name: str) -> bool:
@@ -146,7 +148,7 @@ def scanRoutes(directory: str | Path) -> RouteTable:
         name = path.name
         if any(part.startswith((".", "_", "+")) for part in relative.parts[:-1]):
             continue
-        if name in ("__init__.py", "_layout.py") or name.startswith("_"):
+        if name in ("__init__.py", "_layout.py") or name.startswith((".", "_")):
             continue
         if name == "+not-found.py":
             not_found = path

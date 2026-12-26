@@ -25,4 +25,8 @@ For file-based router apps, use the CLI from the app directory:
 ruo run
 ```
 
+`ruo run` reads `ruoconfig.py` (or `[tool.ruo]` in `pyproject.toml`) and passes
+the configured `title`, `size`, `theme` and `styles` to `RuoApp`, which
+forwards the theme and stylesheet to the root for `className` resolution.
+
 Part of [Ruo](https://github.com/ruolab/ruo). MIT licensed.
